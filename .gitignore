@@ -1,0 +1,42 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+output/
+
+# User-specific files
+*.user
+*.rsuser
+*.suo
+*.userprefs
+
+# Visual Studio / VS Code
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# Rider / ReSharper
+.idea/
+*.DotSettings.user
+
+# NuGet and package artifacts
+*.nupkg
+*.snupkg
+packages/
+
+# Logs and diagnostics
+*.log
+*.tmp
+*.cache
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Test and coverage outputs
+TestResults/
+coverage/
+*.coverage
+*.coveragexml

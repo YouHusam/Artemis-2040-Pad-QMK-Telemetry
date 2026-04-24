@@ -1,0 +1,9 @@
+{
+  "Guid": "5f2a80dc-e4b8-4a4e-95ea-53dc2e13a386",
+  "Name": "QMK Telemetry",
+  "Version": "1.0.0",
+  "Main": "Artemis.Plugins.QmkTelemetry.dll",
+  "Description": "Sends Artemis host telemetry to a QMK keyboard over Raw HID.",
+  "Author": "Husam",
+  "Icon": "KeyboardOutline"
+}

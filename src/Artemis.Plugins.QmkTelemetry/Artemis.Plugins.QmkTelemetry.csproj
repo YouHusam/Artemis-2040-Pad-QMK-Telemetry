@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Artemis.Plugins.QmkTelemetry</RootNamespace>
+    <AssemblyName>Artemis.Plugins.QmkTelemetry</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <UseWPF>false</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <PluginPackageOutputRoot>$(MSBuildThisFileDirectory)..\..\output\$(AssemblyName)\$(Configuration)\$(TargetFramework)</PluginPackageOutputRoot>
+    <PluginPackageZipPath>$(PluginPackageOutputRoot)\$(AssemblyName).zip</PluginPackageZipPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ArtemisRGB.Plugins.BuildTask" Version="2.0.0" />
+    <PackageReference Include="ArtemisRGB.UI.Shared" Version="1.2026.101.2" />
+    <PackageReference Include="HidSharp" Version="2.6.4" />
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="plugin.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="PackagePluginZip" AfterTargets="Build">
+    <MakeDir Directories="$(PluginPackageOutputRoot)" />
+    <ZipDirectory SourceDirectory="$(TargetDir)"
+                  DestinationFile="$(PluginPackageZipPath)"
+                  Overwrite="true" />
+    <Message Importance="high" Text="Created plugin package at $(PluginPackageZipPath)" />
+  </Target>
+</Project>
