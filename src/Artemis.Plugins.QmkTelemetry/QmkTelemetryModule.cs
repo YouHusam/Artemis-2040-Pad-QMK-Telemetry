@@ -20,6 +20,7 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
     private readonly IPluginManagementService _pluginManagementService;
     private readonly QmkRawHidClient _rawHidClient;
     private readonly TelemetryReader _telemetryReader;
+    private readonly bool _debugPacketLogEnabled;
     private CancellationTokenSource? _loopCancellationTokenSource;
     private Task? _loopTask;
     private byte _sequence;
@@ -30,6 +31,10 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
         _pluginManagementService = pluginManagementService;
         _telemetryReader = new TelemetryReader(dataModelService, logger);
         _rawHidClient = new QmkRawHidClient(logger);
+        _debugPacketLogEnabled = ReadBooleanEnvironmentVariable("QMK_TELEMETRY_DEBUG");
+
+        if (_debugPacketLogEnabled)
+            _logger.Information("QMK telemetry debug packet logging enabled via QMK_TELEMETRY_DEBUG");
     }
 
     public override List<IModuleActivationRequirement>? ActivationRequirements => null;
@@ -122,6 +127,20 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
             {
                 DataModel.LastSuccessfulSendUtc = DateTimeOffset.UtcNow;
                 DataModel.LastError = null;
+
+                if (_debugPacketLogEnabled)
+                {
+                    _logger.Information(
+                        "QMK telemetry packet: seq={Seq} vol={Vol} cpu={Cpu} ram={Ram} dl kbps={DlKbps} ul kbps={UlKbps} timestamp={Timestamp}",
+                        _sequence,
+                        snapshot.VolumePercent,
+                        snapshot.CpuPercent,
+                        snapshot.RamPercent,
+                        snapshot.NetDownKbps,
+                        snapshot.NetUpKbps,
+                        snapshot.UnixTimestampSeconds);
+                }
+
                 _sequence++;
             }
             else
@@ -137,6 +156,18 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
         }
 
         return Task.CompletedTask;
+    }
+
+    private static bool ReadBooleanEnvironmentVariable(string name)
+    {
+        string? value = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        return string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase);
     }
 
     private void StopLoop()

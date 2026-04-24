@@ -13,9 +13,11 @@ internal sealed class QmkRawHidClient : IDisposable
     private const int Usage = 0x61;
     private const int PayloadSize = 32;
     private const uint TopLevelUsage = ((uint)UsagePage << 16) | (uint)Usage;
-    private const byte CustomSetValueId = 0x07;
-    private const byte CustomChannelId = 0x00;
-    private const byte TelemetryValueId = 0x01;
+    private const byte VendorTelemetrySetCommandId = 0xFC;
+    private const byte HostStatusPayloadId = 0x01;
+    private const byte LegacyCustomSetValueId = 0x07;
+    private const byte LegacyCustomChannelId = 0x00;
+    private const byte LegacyTelemetryValueId = 0x01;
     private const byte ProtocolVersion = 0x01;
     private const int RequiredReportLength = PayloadSize + 1;
 
@@ -25,10 +27,15 @@ internal sealed class QmkRawHidClient : IDisposable
     private bool _connected;
     private DateTimeOffset _lastDiscoveryFailureLogUtc;
     private int _outputReportLength = RequiredReportLength;
+    private readonly bool _useLegacyProtocol;
 
     public QmkRawHidClient(ILogger logger)
     {
         _logger = logger;
+        _useLegacyProtocol = ReadBooleanEnvironmentVariable("QMK_TELEMETRY_LEGACY_MODE");
+
+        if (_useLegacyProtocol)
+            _logger.Warning("QMK telemetry transport is running in LEGACY mode (0x07 path) via QMK_TELEMETRY_LEGACY_MODE");
     }
 
     public bool IsConnected => _connected && _stream != null && _stream.CanWrite;
@@ -57,7 +64,15 @@ internal sealed class QmkRawHidClient : IDisposable
                 return false;
             }
 
-            _outputReportLength = Math.Max(_device.GetMaxOutputReportLength(), RequiredReportLength);
+            _outputReportLength = RequiredReportLength;
+            int deviceOutputLength = _device.GetMaxOutputReportLength();
+            if (deviceOutputLength > RequiredReportLength)
+            {
+                _logger.Debug(
+                    "QMK Raw HID device reports max output length {DeviceOutputLength}; sending fixed protocol length {RequiredReportLength}",
+                    deviceOutputLength,
+                    RequiredReportLength);
+            }
             if (_stream.CanTimeout)
             {
                 _stream.WriteTimeout = 500;
@@ -86,7 +101,7 @@ internal sealed class QmkRawHidClient : IDisposable
 
         try
         {
-            byte[] report = CreateReport(_outputReportLength, sequence, validMask, volumePercent, cpuPercent, ramPercent, netDownKbps, netUpKbps, unixTimestampSeconds);
+            byte[] report = CreateReport(_outputReportLength, _useLegacyProtocol, sequence, validMask, volumePercent, cpuPercent, ramPercent, netDownKbps, netUpKbps, unixTimestampSeconds);
             _stream.Write(report);
             return true;
         }
@@ -111,27 +126,57 @@ internal sealed class QmkRawHidClient : IDisposable
         }
     }
 
-    private static byte[] CreateReport(int outputReportLength, byte sequence, byte validMask, byte volumePercent, byte cpuPercent, byte ramPercent, ushort netDownKbps, ushort netUpKbps, uint unixTimestampSeconds)
+    private static byte[] CreateReport(int outputReportLength, bool useLegacyProtocol, byte sequence, byte validMask, byte volumePercent, byte cpuPercent, byte ramPercent, ushort netDownKbps, ushort netUpKbps, uint unixTimestampSeconds)
     {
         int reportLength = Math.Max(outputReportLength, RequiredReportLength);
         byte[] report = new byte[reportLength];
         Span<byte> payload = report.AsSpan(1, PayloadSize);
 
-        payload[0] = CustomSetValueId;      // 0x07
-        payload[1] = CustomChannelId;       // 0x00
-        payload[2] = TelemetryValueId;      // 0x01
-        payload[3] = ProtocolVersion;       // ver
-        payload[4] = sequence;              // seq
-        payload[5] = validMask;             // valid
-        payload[6] = volumePercent;         // vol
-        payload[7] = cpuPercent;            // cpu
-        payload[8] = ramPercent;            // ram
-        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(9, 2), netDownKbps);    // dl_lo dl_hi
-        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(11, 2), netUpKbps);    // ul_lo ul_hi
-        BinaryPrimitives.WriteUInt32LittleEndian(payload.Slice(13, 4), unixTimestampSeconds); // ts
-        // payload[17..31] remain 0x00 (reserved)
+        if (useLegacyProtocol)
+        {
+            payload[0] = LegacyCustomSetValueId;      // 0x07
+            payload[1] = LegacyCustomChannelId;       // 0x00
+            payload[2] = LegacyTelemetryValueId;      // 0x01
+            payload[3] = ProtocolVersion;             // ver
+            payload[4] = sequence;                    // seq
+            payload[5] = validMask;                   // valid
+            payload[6] = volumePercent;               // vol
+            payload[7] = cpuPercent;                  // cpu
+            payload[8] = ramPercent;                  // ram
+            BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(9, 2), netDownKbps);
+            BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(11, 2), netUpKbps);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.Slice(13, 4), unixTimestampSeconds);
+            // payload[17..31] remain 0x00 (reserved)
+            return report;
+        }
+
+        // New Vial-compatible vendor telemetry packet.
+        payload[0] = VendorTelemetrySetCommandId;     // 0xFC command
+        payload[1] = HostStatusPayloadId;             // 0x01 payload selector
+        payload[2] = ProtocolVersion;                 // version
+        payload[3] = sequence;                        // sequence
+        payload[4] = validMask;                       // valid bitmask
+        payload[5] = volumePercent;                   // volume %
+        payload[6] = cpuPercent;                      // cpu %
+        payload[7] = ramPercent;                      // ram %
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(8, 2), netDownKbps);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(10, 2), netUpKbps);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.Slice(12, 4), unixTimestampSeconds);
+        // payload[16..31] remain 0x00 (reserved)
 
         return report;
+    }
+
+    private static bool ReadBooleanEnvironmentVariable(string name)
+    {
+        string? value = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        return string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase);
     }
 
     private void MarkDisconnected()
