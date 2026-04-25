@@ -15,6 +15,25 @@ internal sealed class TelemetryReader
 {
     private const int MaxTraversalDepth = 5;
     private const int MaxEnumerableItems = 32;
+    private static readonly string[] ExcludedAdapterNameTokens =
+    [
+        "virtual",
+        "vethernet",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "docker",
+        "wsl",
+        "npcap",
+        "loopback",
+        "miniport",
+        "tap",
+        "tun",
+        "wireguard",
+        "zerotier",
+        "tailscale",
+        "hamachi"
+    ];
 
     private static readonly string[] CpuPropertyCandidates =
     [
@@ -85,6 +104,8 @@ internal sealed class TelemetryReader
     private long _prevBytesReceived;
     private long _prevBytesSent;
     private DateTimeOffset _prevNetSampleUtc;
+    private bool? _lastNetAggregateMode;
+    private string? _lastNetSampleAdapterKey;
 
     public TelemetryReader(IDataModelService dataModelService, ILogger logger)
     {
@@ -108,14 +129,14 @@ internal sealed class TelemetryReader
     private const byte ValidNetDown = 1 << 3;
     private const byte ValidNetUp   = 1 << 4;
 
-    public TelemetrySnapshot Read()
+    public TelemetrySnapshot Read(bool useAggregateThroughput = false)
     {
         byte validMask = 0;
         byte volumePercent = 0;
         byte cpuPercent = 0;
         byte ramPercent = 0;
-        ushort netDownKbps = 0;
-        ushort netUpKbps = 0;
+        uint netDownKbps = 0;
+        uint netUpKbps = 0;
 
         if (TryReadVolumePercent(out byte volume))
         {
@@ -135,7 +156,7 @@ internal sealed class TelemetryReader
             validMask |= ValidRam;
         }
 
-        if (TryReadNetworkThroughput(out ushort dlKbps, out ushort ulKbps))
+        if (TryReadNetworkThroughput(useAggregateThroughput, out uint dlKbps, out uint ulKbps))
         {
             netDownKbps = dlKbps;
             netUpKbps = ulKbps;
@@ -151,7 +172,6 @@ internal sealed class TelemetryReader
             RamPercent = ramPercent,
             NetDownKbps = netDownKbps,
             NetUpKbps = netUpKbps,
-            UnixTimestampSeconds = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             VolumeValid = (validMask & ValidVol) != 0,
             CpuValid = (validMask & ValidCpu) != 0,
             RamValid = (validMask & ValidRam) != 0,
@@ -346,28 +366,59 @@ internal sealed class TelemetryReader
         }
     }
 
-    private bool TryReadNetworkThroughput(out ushort downKbps, out ushort upKbps)
+    private bool TryReadNetworkThroughput(bool useAggregateThroughput, out uint downKbps, out uint upKbps)
     {
         downKbps = 0;
         upKbps = 0;
 
         try
         {
+            List<NetworkInterface> eligibleInterfaces = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(ShouldIncludeNetworkInterface)
+                .ToList();
+
+            if (eligibleInterfaces.Count == 0)
+            {
+                ResetNetworkSampleBaseline();
+                return false;
+            }
+
+            IReadOnlyList<NetworkInterface> sampledInterfaces;
+            string sampleAdapterKey;
+
+            if (useAggregateThroughput)
+            {
+                sampledInterfaces = eligibleInterfaces;
+                sampleAdapterKey = "aggregate";
+            }
+            else
+            {
+                NetworkInterface primaryInterface = SelectPrimaryNetworkInterface(eligibleInterfaces);
+                sampledInterfaces = [primaryInterface];
+                sampleAdapterKey = primaryInterface.Id;
+            }
+
             long totalReceived = 0;
             long totalSent = 0;
-
-            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+            foreach (NetworkInterface nic in sampledInterfaces)
             {
-                if (nic.OperationalStatus != OperationalStatus.Up)
-                    continue;
-
-                NetworkInterfaceType t = nic.NetworkInterfaceType;
-                if (t == NetworkInterfaceType.Loopback || t == NetworkInterfaceType.Tunnel)
-                    continue;
-
                 IPv4InterfaceStatistics stats = nic.GetIPv4Statistics();
                 totalReceived += stats.BytesReceived;
                 totalSent += stats.BytesSent;
+            }
+
+            bool samplingContextChanged = _lastNetAggregateMode != useAggregateThroughput
+                                          || !string.Equals(_lastNetSampleAdapterKey, sampleAdapterKey, StringComparison.Ordinal);
+
+            _lastNetAggregateMode = useAggregateThroughput;
+            _lastNetSampleAdapterKey = sampleAdapterKey;
+
+            if (samplingContextChanged)
+            {
+                _prevBytesReceived = totalReceived;
+                _prevBytesSent = totalSent;
+                _prevNetSampleUtc = DateTimeOffset.UtcNow;
+                return false;
             }
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -384,15 +435,15 @@ internal sealed class TelemetryReader
             if (elapsedSeconds < 0.1)
                 return false;
 
-            double dlKbpsRaw = (totalReceived - _prevBytesReceived) / elapsedSeconds / 1024.0;
-            double ulKbpsRaw = (totalSent - _prevBytesSent) / elapsedSeconds / 1024.0;
+            double dlKbpsRaw = ((totalReceived - _prevBytesReceived) * 8.0) / elapsedSeconds / 1000.0;
+            double ulKbpsRaw = ((totalSent - _prevBytesSent) * 8.0) / elapsedSeconds / 1000.0;
 
             _prevBytesReceived = totalReceived;
             _prevBytesSent = totalSent;
             _prevNetSampleUtc = now;
 
-            downKbps = (ushort)Math.Clamp((long)Math.Round(dlKbpsRaw), 0, ushort.MaxValue);
-            upKbps   = (ushort)Math.Clamp((long)Math.Round(ulKbpsRaw), 0, ushort.MaxValue);
+            downKbps = (uint)Math.Clamp((long)Math.Round(dlKbpsRaw), 0, uint.MaxValue);
+            upKbps   = (uint)Math.Clamp((long)Math.Round(ulKbpsRaw), 0, uint.MaxValue);
             return true;
         }
         catch (Exception exception)
@@ -400,6 +451,47 @@ internal sealed class TelemetryReader
             _logger.Debug(exception, "Failed to read network throughput");
             return false;
         }
+    }
+
+    private void ResetNetworkSampleBaseline()
+    {
+        _prevBytesReceived = 0;
+        _prevBytesSent = 0;
+        _prevNetSampleUtc = default;
+        _lastNetAggregateMode = null;
+        _lastNetSampleAdapterKey = null;
+    }
+
+    private static NetworkInterface SelectPrimaryNetworkInterface(IReadOnlyList<NetworkInterface> eligibleInterfaces)
+    {
+        return eligibleInterfaces
+            .OrderByDescending(nic => nic.Speed)
+            .ThenBy(nic => nic.Name, StringComparer.OrdinalIgnoreCase)
+            .First();
+    }
+
+    private static bool ShouldIncludeNetworkInterface(NetworkInterface nic)
+    {
+        if (nic.OperationalStatus != OperationalStatus.Up)
+            return false;
+
+        if (!nic.Supports(NetworkInterfaceComponent.IPv4))
+            return false;
+
+        NetworkInterfaceType type = nic.NetworkInterfaceType;
+        if (type is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            return false;
+
+        string adapterText = $"{nic.Name} {nic.Description}";
+        if (ExcludedAdapterNameTokens.Any(token => adapterText.Contains(token, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        IPInterfaceProperties properties = nic.GetIPProperties();
+        bool hasGateway = properties.GatewayAddresses.Any(gateway => gateway.Address != null && !gateway.Address.Equals(System.Net.IPAddress.Any));
+        if (!hasGateway)
+            return false;
+
+        return true;
     }
 
     private bool TryReadPercentFromDataModels(string[] propertyCandidates, out byte percent, Func<DataModel, bool> modelPredicate)

@@ -21,6 +21,7 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
     private readonly QmkRawHidClient _rawHidClient;
     private readonly TelemetryReader _telemetryReader;
     private readonly bool _debugPacketLogEnabled;
+    private readonly bool _useAggregateThroughputEnvOverride;
     private CancellationTokenSource? _loopCancellationTokenSource;
     private Task? _loopTask;
     private byte _sequence;
@@ -32,9 +33,13 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
         _telemetryReader = new TelemetryReader(dataModelService, logger);
         _rawHidClient = new QmkRawHidClient(logger);
         _debugPacketLogEnabled = ReadBooleanEnvironmentVariable("QMK_TELEMETRY_DEBUG");
+        _useAggregateThroughputEnvOverride = ReadBooleanEnvironmentVariable("QMK_TELEMETRY_USE_AGGREGATE");
 
         if (_debugPacketLogEnabled)
             _logger.Information("QMK telemetry debug packet logging enabled via QMK_TELEMETRY_DEBUG");
+
+        if (_useAggregateThroughputEnvOverride)
+            _logger.Information("QMK telemetry aggregate throughput mode forced ON via QMK_TELEMETRY_USE_AGGREGATE");
     }
 
     public override List<IModuleActivationRequirement>? ActivationRequirements => null;
@@ -95,7 +100,12 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
 
         try
         {
-            snapshot = _telemetryReader.Read();
+            // Use aggregate mode if the dedicated feature is enabled, or the env var override is set
+            bool aggregateFeatureEnabled = _pluginManagementService.GetAllPlugins()
+                .SelectMany(p => p.Features)
+                .Any(f => f.Instance is QmkTelemetryAggregateNetworkFeature && f.EnabledInStorage);
+            bool useAggregateThroughput = aggregateFeatureEnabled || _useAggregateThroughputEnvOverride;
+            snapshot = _telemetryReader.Read(useAggregateThroughput);
         }
         catch (Exception exception)
         {
@@ -112,8 +122,7 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
                 snapshot.CpuPercent,
                 snapshot.RamPercent,
                 snapshot.NetDownKbps,
-                snapshot.NetUpKbps,
-                snapshot.UnixTimestampSeconds);
+                snapshot.NetUpKbps);
 
             DataModel.CpuPercent = snapshot.CpuPercent;
             DataModel.RamPercent = snapshot.RamPercent;
@@ -131,14 +140,13 @@ public class QmkTelemetryModule : Module<QmkTelemetryDataModel>
                 if (_debugPacketLogEnabled)
                 {
                     _logger.Information(
-                        "QMK telemetry packet: seq={Seq} vol={Vol} cpu={Cpu} ram={Ram} dl kbps={DlKbps} ul kbps={UlKbps} timestamp={Timestamp}",
+                        "QMK telemetry packet: seq={Seq} vol={Vol} cpu={Cpu} ram={Ram} dl kbps={DlKbps} ul kbps={UlKbps}",
                         _sequence,
                         snapshot.VolumePercent,
                         snapshot.CpuPercent,
                         snapshot.RamPercent,
                         snapshot.NetDownKbps,
-                        snapshot.NetUpKbps,
-                        snapshot.UnixTimestampSeconds);
+                        snapshot.NetUpKbps);
                 }
 
                 _sequence++;

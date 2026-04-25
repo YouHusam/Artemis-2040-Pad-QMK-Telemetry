@@ -8,10 +8,6 @@ public class Bootstrapper : PluginBootstrapper
     {
     }
 
-    public override void OnPluginEnabled(Plugin plugin)
-    {
-    }
-
     public override void OnPluginDisabled(Plugin plugin)
     {
     }

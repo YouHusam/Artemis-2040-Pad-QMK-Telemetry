@@ -6,9 +6,8 @@ internal sealed class TelemetrySnapshot
     public byte VolumePercent { get; init; }
     public byte CpuPercent { get; init; }
     public byte RamPercent { get; init; }
-    public ushort NetDownKbps { get; init; }
-    public ushort NetUpKbps { get; init; }
-    public uint UnixTimestampSeconds { get; init; }
+    public uint NetDownKbps { get; init; }
+    public uint NetUpKbps { get; init; }
     public bool VolumeValid { get; init; }
     public bool CpuValid { get; init; }
     public bool RamValid { get; init; }
